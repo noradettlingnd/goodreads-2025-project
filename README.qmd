@@ -1,0 +1,278 @@
+---
+title: "Final Project Code"
+format: gfm
+---
+
+# Goodreads 2025 Project  
+### Unstructured Data Analytics Final Project  
+
+---
+
+## Project Overview and Data Collection  
+This project analyzes the books I read in 2025 using data pulled from my Goodreads RSS feed.  
+I cleaned, structured, and analyzed the data to answer:
+
+**What patterns exist in my reading habits, and what influences my ratings?**
+
+---
+
+## Data Source  
+Goodreads RSS Feed (2025 bookshelf):  
+`https://www.goodreads.com/review/list_rss/144859226?key=kglbe02h0kDrtmyXRZRTDNIkiLsbBo58HdYdu-pLZZAbWGA0&shelf=2025-reads`
+
+---
+
+## Data Import
+```{python}
+import pandas as pd
+import re
+from bs4 import BeautifulSoup
+```
+
+```{python}
+import feedparser
+
+rss_url = 'https://www.goodreads.com/review/list_rss/144859226?key=kglbe02h0kDrtmyXRZRTDNIkiLsbBo58HdYdu-pLZZAbWGA0&shelf=2025-reads'
+feed = feedparser.parse(rss_url)
+# found here: https://stackoverflow.com/questions/75249065/reading-rss-feed-in-python
+```
+
+---
+
+## Data Cleaning and Analysis  
+
+### Extracting Columns from the RSS Feed  
+Extracted the following fields from each RSS entry:  
+- Title  
+- Author  
+- ISBN  
+- User rating  
+- Goodreads average rating  
+- Publication year  
+- Number of pages  
+- Link  
+- Description  
+
+Each entry was stored as a dictionary and combined into a pandas DataFrame.
+
+---
+
+### Cleaning the HTML Descriptions  
+Book descriptions from Goodreads are stored in HTML.  
+I used BeautifulSoup to remove HTML tags and extract plain text for sentiment analysis and TF-IDF.
+
+---
+
+### Converting Data Types  
+Several fields were converted for consistency and usability:  
+- `user_rating` → integer  
+- `average_rating` → float  
+- `book_published` → numeric  
+- `num_pages` → float  
+
+---
+
+```{python}
+books_data = []
+
+for entry in feed.entries:
+    book_id = entry.book['id'] if 'book' in entry and 'id' in entry.book else None
+    description_html = entry.get('book_description', '')
+    description_text = BeautifulSoup(description_html, 'html.parser').get_text()
+    
+    books_data.append({
+        'title': entry.get('title', ''),
+        'book_id': book_id,
+        'author': entry.get('author_name', ''),
+        'isbn': entry.get('isbn', ''),
+        'user_rating': int(entry.get('user_rating', 0)),
+        'user_shelves': entry.get('user_shelves', ''),
+        'average_rating': float(entry.get('average_rating', 0)),
+        'book_published': entry.get('book_published', ''),
+        'num_pages': entry.get('num_pages', ''),
+        'link': entry.get('link', ''),
+        'description': description_text
+    })
+
+df_books = pd.DataFrame(books_data)
+
+df_books.head()
+```
+
+Export data before adding columns
+```{python}
+df_books.to_csv("noras2025bookshelf.csv", index=False)
+```
+
+---
+
+### Adding Sentiment Features  
+Two sentiment analysis methods were applied to the cleaned descriptions:  
+- TextBlob  
+- VADER (used in final analysis)
+
+Sentiment categories based on VADER compound score:  
+- Positive (≥ 0.05)  
+- Negative (≤ -0.05)  
+- Neutral category removed because no values fell between -0.05 and 0.05.
+
+```{python}
+# simple sentiment on book descriptions - basic positive/negative score
+from textblob import TextBlob
+
+df_books["sentiment_blob"] = df_books["description"].apply(
+    lambda x: TextBlob(x).sentiment.polarity
+)
+
+df_books[["title", "sentiment_blob"]]
+```
+
+```{python}
+# more advanced sentiment - using this score in my project 
+from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
+
+vader = SentimentIntensityAnalyzer()
+
+df_books["description_sentiment"] = df_books["description"].apply(
+    lambda x: vader.polarity_scores(x)["compound"]
+)
+
+df_books[["title", "description_sentiment"]].head()
+```
+
+Comparing sentiment methods (vader is more nuanced)
+```{python}
+df_books[["sentiment_blob", "description_sentiment"]].describe()
+```
+
+```{python}
+def categorize_vader(score):
+    if score >= 0.05: return "Positive"
+    elif score <= -0.05: return "Negative"
+    # got rid of neutral category because no books fell under it
+
+df_books["sentiment_category"] = df_books["description_sentiment"].apply(categorize_vader)
+
+df_books[["title", "description_sentiment", "sentiment_category"]].head()
+```
+
+---
+
+## Visualizations  
+
+```{python}
+# My Ratings by Sentiment Category
+import seaborn as sns
+import matplotlib.pyplot as plt
+
+sns.boxplot(data=df_books, x="sentiment_category",y="user_rating")
+plt.title("My Ratings by Sentiment Category")
+plt.xlabel("Sentiment Category")
+plt.ylabel("My Rating (1–5 Stars)")
+plt.show()
+```
+Graph analysis: I give positive sentiment books higher ratings overall, while I give negative sentiment books slightly lower ratings. There are many 4-5 star ratings in the positive category, but fewer books reach 5 stars in the negative category. Takeaway -> I prefer books with positive language in the description.
+
+---
+
+### Binning Page Counts  
+To analyze book length vs. rating, page counts were grouped into the following bins:  
+- 200–249  
+- 250–299  
+- 300–349  
+- 350–399  
+- 400–449  
+- 450–499  
+- 500+  
+
+```{python}
+# Rating vs. Book Length 
+bins = [0, 249, 299, 349, 399, 449, 500, 10000]
+labels = ["200–249", "250–299", "300–349", "350–399", "400–449", "450–499", "500+"]
+df_books["page_bucket"] = pd.cut(df_books["num_pages"].astype(float),bins=bins, labels=labels,) # need to bin the page counts into ranges to fix overcrowding
+
+sns.boxplot(data=df_books, x="page_bucket", y="user_rating")
+plt.title("My Rating by Book Length Category")
+plt.xlabel("Page Range")
+plt.ylabel("My Rating")
+plt.show()
+```
+Graph analysis: My ratings stay fairly consistent across all page ranges, with most books in every category falling between 3–5 stars. The mid-length ranges (350–399 and 400–449 pages) contain many of my highest ratings, suggesting I may gravitate toward books around that length. Extremely short or long books show more variation and a few low ratings. I would say overall, that book length does not strongly affect how I rate a book.
+
+---
+
+```{python}
+# Year Book Published vs. Description Sentiment
+df_books["book_published"] = pd.to_numeric(df_books["book_published"])
+
+sns.scatterplot(data=df_books, x="book_published", y="description_sentiment")
+
+plt.title("Year Published vs. Description Sentiment")
+plt.xlabel("Year Published")
+plt.ylabel("Description Sentiment$")
+plt.show()
+```
+Graph analysis: Most of the books I read in 2025 were published in the past 5 years (2020-2025). Those descriptions for those recent books show a wide spread of sentiment scores, from very positive to very negative. The few books I read this year published pre 2015, tend to cluster at the extremes of sentiment. Overall, there isn’t a strong relationship between publication year and description sentiment. You cannot say that newer books aren’t consistently more positive or negative than older ones, as this is only a sample of books I read this year.
+
+---
+
+```{python}
+# My Rating vs. Goodreads Avg Rating
+
+sns.scatterplot(data=df_books, x="average_rating", y="user_rating")
+plt.title("My Rating vs. Goodreads Average Rating")
+plt.xlabel("Goodreads Avgerage Rating")
+plt.ylabel("My Rating")
+plt.show()
+```
+Graph analysis: Most of my points are at 3, 4, or 5 stars, meaning I rarely give low ratings. Additionally, many dots are above where the average Goodreads rating is. This means I tend to rate books higher than the average Goodreads user. There are some outliers (one series I did not rate, sometimes I enjoy a low rated book, etc).
+
+---
+
+### Extracting Top Themes with TF-IDF  
+Used `TfidfVectorizer` from sklearn to generate the top 50 highest-weight words across all book descriptions.  
+Common themes included: **story**, **family**, **love**, **life**, and other relationship- and character-focused terms.
+
+```{python}
+from sklearn.feature_extraction.text import TfidfVectorizer
+
+vectorizer = TfidfVectorizer(
+    stop_words="english",         
+    max_features=50,              
+    ngram_range=(1, 2)            
+)
+
+tfidf_matrix = vectorizer.fit_transform(df_books["description"])
+
+tfidf_df = pd.DataFrame(
+    tfidf_matrix.toarray(),
+    columns=vectorizer.get_feature_names_out()
+)
+
+top_words = tfidf_df.mean().sort_values(ascending=False)
+top_words
+
+# found here: https://scikit-learn.org/stable/modules/generated/sklearn.feature_extraction.text.TfidfVectorizer.html
+```
+
+```{python}
+# Top Words in Descriptions Viz
+top10 = top_words.head(10)
+sns.barplot(x=top10.values, y=top10.index)
+
+plt.title("Top Words in My 2025 Book Descriptions")
+plt.xlabel("TF-IDF Score")
+plt.ylabel("Word")
+plt.show()
+```
+Graph analysis: Terms like “life,” “love,” “family,” and “story” suggest that the books I read often center on relationships, personal growth, and character-driven narratives.
+
+---
+
+## Key Findings  
+- I rate the majority of books between 3–5 stars, indicating I am a generous rater.  
+- Books with positive sentiment descriptions tend to receive higher ratings.  
+- Book length does not strongly influence how I rate a book.  
+- I read mostly recently published books (2020–2025).  
+- TF-IDF analysis reveals strong themes of life, love, family, storytelling, and relationships.  
+- I typically rate books higher than the Goodreads average.
